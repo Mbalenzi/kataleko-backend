@@ -1,0 +1,86 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String   @id @default(uuid())
+  email          String   @unique
+  phone          String?  @unique
+  name           String
+  password       String
+  role           String   @default("buyer")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  wallet         Wallet?
+  products       Product[]
+  ordersAsBuyer  Order[] @relation("BuyerOrders")
+  ordersAsSeller Order[] @relation("SellerOrders")
+  ordersAsDriver Order[] @relation("DriverOrders")
+  chatMessages   ChatMessage[] @relation("ChatSender")
+}
+
+model Wallet {
+  id        String   @id @default(uuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id])
+  balance   Float    @default(0.0)
+  currency  String   @default("UGX")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Product {
+  id           String    @id @default(uuid())
+  title        String
+  description  String
+  price        Float
+  quantity     Int
+  category     String
+  isPerishable Boolean   @default(false)
+  expiresAt    DateTime?
+  fomoMessage  String?
+  images       String[]
+  sellerId     String
+  seller       User      @relation(fields: [sellerId], references: [id])
+  orders       Order[]
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+model Order {
+  id          String        @id @default(uuid())
+  productId   String
+  product     Product       @relation(fields: [productId], references: [id])
+  buyerId     String
+  buyer       User          @relation("BuyerOrders", fields: [buyerId], references: [id])
+  sellerId    String
+  seller      User          @relation("SellerOrders", fields: [sellerId], references: [id])
+  driverId    String?
+  driver      User?         @relation("DriverOrders", fields: [driverId], references: [id])
+  amount      Float
+  status      String        @default("PENDING_PAYMENT")
+  paymentRef  String?
+  currentLat  Float?
+  currentLng  Float?
+  deliveredAt DateTime?
+  messages    ChatMessage[]
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+}
+
+model ChatMessage {
+  id        String   @id @default(uuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id])
+  senderId  String
+  sender    User     @relation("ChatSender", fields: [senderId], references: [id])
+  text      String
+  readBy    String[]
+  createdAt DateTime @default(now())
+}
