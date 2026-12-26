@@ -9,7 +9,17 @@ import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service';
 
-@WebSocketGateway({ cors: { origin: '*' } })
+const ALLOWED_ORIGINS = [
+  'https://kataleko-frontend.vercel.app',
+  'http://localhost:5173',
+  'http://localhost:4173',
+];
+
+@WebSocketGateway({
+  cors: {
+    origin: ALLOWED_ORIGINS,
+  },
+})
 export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer() server: Server;
 
@@ -41,14 +51,18 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
   }
 
+  private async participantOrder(orderId: string, userId: string) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) return null;
+    if (![order.buyerId, order.sellerId, order.driverId].includes(userId)) return null;
+    return order;
+  }
+
   @SubscribeMessage('join_order')
   async joinOrder(client: Socket, payload: { orderId: string }) {
     const user = client.data.user;
-    const order = await this.prisma.order.findUnique({ where: { id: payload.orderId } });
-    if (!order) return { event: 'error', data: { message: 'Order not found' } };
-    if (![order.buyerId, order.sellerId, order.driverId].includes(user.userId)) {
-      return { event: 'error', data: { message: 'Not a participant of this order' } };
-    }
+    const order = await this.participantOrder(payload.orderId, user.userId);
+    if (!order) return { event: 'error', data: { message: 'Order not found or not a participant' } };
 
     const room = `order-${payload.orderId}`;
     await client.join(room);
@@ -66,11 +80,17 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @SubscribeMessage('chat_message')
   async onMessage(client: Socket, payload: { orderId: string; text: string }) {
     const user = client.data.user;
+    const order = await this.participantOrder(payload.orderId, user.userId);
+    if (!order) return { event: 'error', data: { message: 'Not a participant of this order' } };
+
+    const text = String(payload.text ?? '').trim().slice(0, 2000);
+    if (!text) return { event: 'error', data: { message: 'Empty message' } };
+
     const saved = await this.prisma.chatMessage.create({
       data: {
         orderId: payload.orderId,
         senderId: user.userId,
-        text: payload.text,
+        text,
         readBy: [user.userId],
       },
       include: { sender: { select: { id: true, name: true, role: true } } },
@@ -81,6 +101,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @SubscribeMessage('mark_read')
   async markRead(client: Socket, payload: { orderId: string }) {
     const user = client.data.user;
+    const order = await this.participantOrder(payload.orderId, user.userId);
+    if (!order) return { event: 'error', data: { message: 'Not a participant of this order' } };
 
     const messages = await this.prisma.chatMessage.findMany({ where: { orderId: payload.orderId } });
     const unread = messages.filter((m) => !m.readBy.includes(user.userId));
@@ -100,8 +122,10 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   }
 
   @SubscribeMessage('typing')
-  onTyping(client: Socket, payload: { orderId: string; isTyping: boolean }) {
+  async onTyping(client: Socket, payload: { orderId: string; isTyping: boolean }) {
     const user = client.data.user;
+    const order = await this.participantOrder(payload.orderId, user.userId);
+    if (!order) return { event: 'error', data: { message: 'Not a participant of this order' } };
     client.to(`order-${payload.orderId}`).emit('typing', { userId: user.userId, isTyping: payload.isTyping });
   }
 
