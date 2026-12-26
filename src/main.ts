@@ -1,7 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { AppModule } from './app.module';
 
 const ALLOWED_ORIGINS = [
@@ -9,6 +9,14 @@ const ALLOWED_ORIGINS = [
   'http://localhost:5173',
   'http://localhost:4173',
 ];
+
+function clientKey(req: any): string {
+  const cf = req.headers['cf-connecting-ip'];
+  if (typeof cf === 'string' && cf.trim()) return cf.trim();
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
+  return req.ip ?? 'unknown';
+}
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -23,6 +31,7 @@ async function bootstrap() {
       limit: 300,
       standardHeaders: true,
       legacyHeaders: false,
+      keyGenerator: clientKey,
     }),
   );
 
@@ -31,6 +40,7 @@ async function bootstrap() {
     limit: 10,
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: clientKey,
     message: { message: 'Too many attempts. Wait one minute and try again.' },
   });
   app.use('/auth/login', authLimiter);
