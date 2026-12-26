@@ -18,6 +18,7 @@ import { ChatModule } from './chat/chat.module';
     OrdersModule,
     PaymentsModule,
     ChatModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [AppService, PrismaService],
