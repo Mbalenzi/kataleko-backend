@@ -5,7 +5,7 @@ import {
   UseGuards,
   ForbiddenException,
 } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AuthGuard } from '@nestjs/passport';
 import { PrismaService } from '../prisma/prisma.service';
 
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? 'admin@kataleko.ug')
@@ -13,14 +13,14 @@ const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? 'admin@kataleko.ug')
   .map((s) => s.trim().toLowerCase());
 
 @Controller('admin')
-@UseGuards(JwtAuthGuard)
+@UseGuards(AuthGuard('jwt'))
 export class AdminController {
   constructor(private prisma: PrismaService) {}
 
   @Get('overview')
   async overview(@Req() req: any) {
     const u = req.user ?? {};
-    const email = String(u.email ?? u.payload?.email ?? '').toLowerCase();
+    const email = String(u.email ?? u.payload?.email ?? u.user?.email ?? '').toLowerCase();
     if (!email) {
       throw new ForbiddenException('Token user has no email. Keys: ' + Object.keys(u).join(','));
     }
