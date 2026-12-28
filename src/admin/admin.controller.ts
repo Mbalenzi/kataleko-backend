@@ -1,11 +1,11 @@
 import {
   Controller,
   Get,
-  Headers,
-  UnauthorizedException,
+  Req,
+  UseGuards,
   ForbiddenException,
 } from '@nestjs/common';
-import jwt from 'jsonwebtoken';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PrismaService } from '../prisma/prisma.service';
 
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? 'admin@kataleko.ug')
@@ -13,20 +13,18 @@ const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? 'admin@kataleko.ug')
   .map((s) => s.trim().toLowerCase());
 
 @Controller('admin')
+@UseGuards(JwtAuthGuard)
 export class AdminController {
   constructor(private prisma: PrismaService) {}
 
   @Get('overview')
-  async overview(@Headers('authorization') auth?: string) {
-    const token = (auth ?? '').replace(/^Bearer\s+/i, '');
-    if (!token) throw new UnauthorizedException('Missing token');
-    let payload: any;
-    try {
-      payload = jwt.verify(token, process.env.JWT_SECRET as string);
-    } catch {
-      throw new UnauthorizedException('Invalid token');
+  async overview(@Req() req: any) {
+    const u = req.user ?? {};
+    const email = String(u.email ?? u.payload?.email ?? '').toLowerCase();
+    if (!email) {
+      throw new ForbiddenException('Token user has no email. Keys: ' + Object.keys(u).join(','));
     }
-    if (!ADMIN_EMAILS.includes(String(payload.email ?? '').toLowerCase())) {
+    if (!ADMIN_EMAILS.includes(email)) {
       throw new ForbiddenException('Owner access only');
     }
 
@@ -52,7 +50,7 @@ export class AdminController {
     for (const o of orders) statusCounts[o.status] = (statusCounts[o.status] ?? 0) + 1;
 
     const usersByRole: Record<string, number> = {};
-    for (const u of users) usersByRole[u.role] = (usersByRole[u.role] ?? 0) + 1;
+    for (const u2 of users) usersByRole[u2.role] = (usersByRole[u2.role] ?? 0) + 1;
 
     const days: { day: string; total: number }[] = [];
     for (let i = 13; i >= 0; i--) {
@@ -89,7 +87,11 @@ export class AdminController {
       driverMap.set(o.driverId, entry);
     }
     const driverLeague = [...driverMap.values()]
-      .map((d) => ({ name: d.name, deliveries: d.deliveries, avgHours: Math.round((d.hours / d.deliveries) * 10) / 10 }))
+      .map((d) => ({
+        name: d.name,
+        deliveries: d.deliveries,
+        avgHours: Math.round((d.hours / d.deliveries) * 10) / 10,
+      }))
       .sort((a, b) => b.deliveries - a.deliveries);
 
     const recent = [...orders]
