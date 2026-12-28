@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { DarajaService } from '../payments/daraja.service';
+import { PaymentsService } from '../payments/payments.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { AssignDriverDto } from './dto/assign-driver.dto';
 import { UpdateLocationDto } from './dto/update-location.dto';
@@ -11,7 +11,7 @@ const KATALEKO_COMMISSION = 0.15;
 export class OrdersService {
   constructor(
     private prisma: PrismaService,
-    private darajaService: DarajaService,
+    private paymentsService: PaymentsService,
   ) {}
 
   async initiateCheckout(dto: CreateOrderDto, buyerId: string) {
@@ -35,18 +35,28 @@ export class OrdersService {
       include: { product: true, seller: true },
     });
 
-    const paymentResult = await this.darajaService.stkPush(product.price, dto.buyerPhone, order.id);
+    // 🚨 NEW: Route through the PaymentsService abstraction
+    const paymentResult = await this.paymentsService.initiate(
+      {
+        orderId: order.id,
+        amount: product.price,
+        currency: 'UGX',
+        description: `Payment for ${product.title}`,
+        payerPhone: dto.buyerPhone,
+      },
+      'MTN_MOMO', // Routes to the Aggregator/Mock provider based on our mapping
+    );
 
     const updatedOrder = await this.prisma.order.update({
       where: { id: order.id },
-      data: { paymentRef: paymentResult.CheckoutRequestID || order.id },
+      data: { paymentRef: paymentResult.transactionId || order.id },
     });
 
     return {
       order: updatedOrder,
-      provider: 'MPESA_DARAJA',
+      provider: 'KATALEKO_PAYMENTS_GATEWAY',
       paymentResult,
-      message: '📱 M-Pesa STK Push sent. Buyer must enter their PIN to complete payment.',
+      message: '📱 Payment prompt initiated. Buyer must confirm to complete payment.',
     };
   }
 
