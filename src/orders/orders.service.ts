@@ -7,6 +7,12 @@ import { UpdateLocationDto } from './dto/update-location.dto';
 
 const KATALEKO_COMMISSION = 0.15;
 
+const METHOD_LABELS: Record<string, string> = {
+  MTN_MOMO: 'MTN MoMo',
+  AIRTEL_MONEY: 'Airtel Money',
+  MPESA_DARAJA: 'M-Pesa',
+};
+
 @Injectable()
 export class OrdersService {
   constructor(
@@ -24,6 +30,8 @@ export class OrdersService {
     if (product.quantity <= 0) throw new BadRequestException('Product out of stock');
     if (product.sellerId === buyerId) throw new BadRequestException('Cannot buy your own product');
 
+    const method = dto.paymentMethod ?? 'MTN_MOMO';
+
     const order = await this.prisma.order.create({
       data: {
         productId: product.id,
@@ -35,7 +43,7 @@ export class OrdersService {
       include: { product: true, seller: true },
     });
 
-    // 🚨 NEW: Route through the PaymentsService abstraction
+    // 🚨 Route through the PaymentsService abstraction using the buyer's chosen network
     const paymentResult = await this.paymentsService.initiate(
       {
         orderId: order.id,
@@ -44,8 +52,14 @@ export class OrdersService {
         description: `Payment for ${product.title}`,
         payerPhone: dto.buyerPhone,
       },
-      'MTN_MOMO', // Routes to the Aggregator/Mock provider based on our mapping
+      method,
     );
+
+    if (!paymentResult.success) {
+      throw new BadRequestException(
+        `Payment initiation failed: ${paymentResult.message ?? 'provider rejected the request'}`,
+      );
+    }
 
     const updatedOrder = await this.prisma.order.update({
       where: { id: order.id },
@@ -54,9 +68,9 @@ export class OrdersService {
 
     return {
       order: updatedOrder,
-      provider: 'KATALEKO_PAYMENTS_GATEWAY',
+      provider: method,
       paymentResult,
-      message: '📱 Payment prompt initiated. Buyer must confirm to complete payment.',
+      message: `📱 ${METHOD_LABELS[method] ?? method} payment prompt initiated. Buyer must confirm to complete payment.`,
     };
   }
 
