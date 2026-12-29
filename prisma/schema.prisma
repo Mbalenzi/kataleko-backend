@@ -23,6 +23,7 @@ model User {
   ordersAsSeller Order[] @relation("SellerOrders")
   ordersAsDriver Order[] @relation("DriverOrders")
   chatMessages   ChatMessage[] @relation("ChatSender")
+  withdrawals    Withdrawal[]
 }
 
 model Wallet {
@@ -83,4 +84,20 @@ model ChatMessage {
   text      String
   readBy    String[]
   createdAt DateTime @default(now())
+}
+
+model Withdrawal {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id])
+  amount      Float
+  network     String    @default("MTN_MOMO")
+  phone       String
+  status      String    @default("PENDING")
+  reference   String?
+  createdAt   DateTime  @default(now())
+  processedAt DateTime?
+
+  @@index([userId])
+  @@index([status])
 }
