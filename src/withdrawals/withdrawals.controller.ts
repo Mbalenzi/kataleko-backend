@@ -62,4 +62,9 @@ export class WithdrawalsController {
     this.admin(req);
     return this.service.reject(id);
   }
+
+  @Post(':id/cancel')
+  cancel(@Req() req: any, @Param('id') id: string) {
+    return this.service.cancel(id, this.uid(req));
+  }
 }

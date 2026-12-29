@@ -18,7 +18,6 @@ export class WithdrawalsService {
     const wallet = await this.prisma.wallet.findUnique({ where: { userId } });
     if (!wallet || wallet.balance < amount) throw new BadRequestException('Insufficient wallet balance');
 
-    // Hold the funds atomically: create request + debit wallet in one transaction.
     const [withdrawal] = await this.prisma.$transaction([
       this.prisma.withdrawal.create({
         data: { userId, amount, network: dto.network, phone: dto.phone },
@@ -48,7 +47,6 @@ export class WithdrawalsService {
     const w = await this.prisma.withdrawal.findUnique({ where: { id } });
     if (!w) throw new NotFoundException('Withdrawal not found');
     if (w.status !== 'PENDING') throw new BadRequestException(`Cannot approve from status ${w.status}`);
-    // Demo rails: simulated disbursement. When FLW_SECRET_KEY arrives, call the transfers API here.
     return this.prisma.withdrawal.update({
       where: { id },
       data: { status: 'PAID', reference: `wd_sim_${Date.now()}`, processedAt: new Date() },
@@ -59,13 +57,27 @@ export class WithdrawalsService {
     const w = await this.prisma.withdrawal.findUnique({ where: { id } });
     if (!w) throw new NotFoundException('Withdrawal not found');
     if (w.status !== 'PENDING') throw new BadRequestException(`Cannot reject from status ${w.status}`);
-    // Refund the held funds atomically.
     const [updated] = await this.prisma.$transaction([
       this.prisma.withdrawal.update({
         where: { id },
         data: { status: 'REJECTED', processedAt: new Date() },
       }),
       this.prisma.wallet.update({ where: { userId: w.userId }, data: { balance: { increment: w.amount } } }),
+    ]);
+    return updated;
+  }
+
+  async cancel(id: string, userId: string) {
+    const w = await this.prisma.withdrawal.findUnique({ where: { id } });
+    if (!w) throw new NotFoundException('Withdrawal not found');
+    if (w.userId !== userId) throw new BadRequestException('Not your withdrawal');
+    if (w.status !== 'PENDING') throw new BadRequestException(`Cannot cancel from status ${w.status}`);
+    const [updated] = await this.prisma.$transaction([
+      this.prisma.withdrawal.update({
+        where: { id },
+        data: { status: 'CANCELLED', processedAt: new Date() },
+      }),
+      this.prisma.wallet.update({ where: { userId }, data: { balance: { increment: w.amount } } }),
     ]);
     return updated;
   }
