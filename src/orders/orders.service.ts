@@ -7,12 +7,6 @@ import { UpdateLocationDto } from './dto/update-location.dto';
 
 const KATALEKO_COMMISSION = 0.15;
 
-const METHOD_LABELS: Record<string, string> = {
-  MTN_MOMO: 'MTN MoMo',
-  AIRTEL_MONEY: 'Airtel Money',
-  MPESA_DARAJA: 'M-Pesa',
-};
-
 @Injectable()
 export class OrdersService {
   constructor(
@@ -30,6 +24,7 @@ export class OrdersService {
     if (product.quantity <= 0) throw new BadRequestException('Product out of stock');
     if (product.sellerId === buyerId) throw new BadRequestException('Cannot buy your own product');
 
+    const buyer = await this.prisma.user.findUnique({ where: { id: buyerId }, select: { email: true } });
     const method = dto.paymentMethod ?? 'MTN_MOMO';
 
     const order = await this.prisma.order.create({
@@ -43,7 +38,6 @@ export class OrdersService {
       include: { product: true, seller: true },
     });
 
-    // 🚨 Route through the PaymentsService abstraction using the buyer's chosen network
     const paymentResult = await this.paymentsService.initiate(
       {
         orderId: order.id,
@@ -51,26 +45,22 @@ export class OrdersService {
         currency: 'UGX',
         description: `Payment for ${product.title}`,
         payerPhone: dto.buyerPhone,
+        email: buyer?.email,
+        network: method,
       },
       method,
     );
 
-    if (!paymentResult.success) {
-      throw new BadRequestException(
-        `Payment initiation failed: ${paymentResult.message ?? 'provider rejected the request'}`,
-      );
-    }
-
     const updatedOrder = await this.prisma.order.update({
       where: { id: order.id },
-      data: { paymentRef: paymentResult.transactionId || order.id },
+      data: { paymentRef: `${method}:${paymentResult.transactionId ?? order.id}` },
     });
 
     return {
       order: updatedOrder,
-      provider: method,
+      provider: 'KATALEKO_PAYMENTS_GATEWAY',
       paymentResult,
-      message: `📱 ${METHOD_LABELS[method] ?? method} payment prompt initiated. Buyer must confirm to complete payment.`,
+      message: paymentResult.message ?? 'Payment prompt initiated.',
     };
   }
 
@@ -92,6 +82,16 @@ export class OrdersService {
     if (!order) throw new NotFoundException('Order not found');
     if (order.buyerId !== userId) throw new ForbiddenException('Only the buyer can confirm payment');
     if (order.status !== 'PENDING_PAYMENT') throw new BadRequestException(`Cannot confirm payment from status ${order.status}`);
+
+    const ref = order.paymentRef ?? '';
+    const idx = ref.indexOf(':');
+    const method = idx > -1 ? ref.slice(0, idx) : 'MOCK';
+    const txId = idx > -1 ? ref.slice(idx + 1) : ref || order.id;
+
+    const verification = await this.paymentsService.verify(txId, method);
+    if (!verification.success) {
+      throw new BadRequestException(verification.message ?? 'Provider has not confirmed this payment yet');
+    }
 
     return this.prisma.order.update({
       where: { id: orderId },
@@ -137,7 +137,6 @@ export class OrdersService {
     const net = order.amount * (1 - KATALEKO_COMMISSION);
     const commission = order.amount - net;
 
-    // 🚨 ATOMIC ESCROW RELEASE: order status + seller wallet credit in ONE transaction
     const [updatedOrder] = await this.prisma.$transaction([
       this.prisma.order.update({
         where: { id: orderId },

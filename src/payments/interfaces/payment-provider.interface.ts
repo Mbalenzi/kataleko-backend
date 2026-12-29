@@ -1,10 +1,12 @@
 export interface PaymentIntent {
   orderId: string;
-  amount: number; // in UGX
-  currency: string; // 'UGX'
+  amount: number;
+  currency: string;
   description: string;
-  payerPhone?: string; // for Mobile Money push prompts
-  callbackUrl?: string; // for webhooks
+  payerPhone?: string;
+  callbackUrl?: string;
+  email?: string;
+  network?: string;
 }
 
 export interface PaymentResult {

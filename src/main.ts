@@ -1,7 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import helmet from 'helmet';
-import { rateLimit } from 'express-rate-limit';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import { AppModule } from './app.module';
 
 const ALLOWED_ORIGINS = [
@@ -12,10 +12,14 @@ const ALLOWED_ORIGINS = [
 
 function clientKey(req: any): string {
   const cf = req.headers['cf-connecting-ip'];
-  if (typeof cf === 'string' && cf.trim()) return cf.trim();
   const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
-  return req.ip ?? 'unknown';
+  const raw =
+    typeof cf === 'string' && cf.trim()
+      ? cf.trim()
+      : typeof xff === 'string' && xff.trim()
+        ? xff.split(',')[0].trim()
+        : (req.ip ?? '0.0.0.0');
+  return ipKeyGenerator(raw);
 }
 
 async function bootstrap() {
