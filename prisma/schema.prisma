@@ -16,6 +16,8 @@ model User {
   role           String   @default("buyer")
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
+  homeLat        Float?
+  homeLng        Float?
 
   wallet         Wallet?
   products       Product[]
@@ -47,32 +49,47 @@ model Product {
   expiresAt    DateTime?
   fomoMessage  String?
   images       String[]
+  weightKg     Float     @default(1)
+  lengthCm     Float?
+  widthCm      Float?
+  heightCm     Float?
   sellerId     String
   seller       User      @relation(fields: [sellerId], references: [id])
   orders       Order[]
   createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  updatedAt   DateTime  @updatedAt
 }
 
 model Order {
-  id          String        @id @default(uuid())
-  productId   String
-  product     Product       @relation(fields: [productId], references: [id])
-  buyerId     String
-  buyer       User          @relation("BuyerOrders", fields: [buyerId], references: [id])
-  sellerId    String
-  seller      User          @relation("SellerOrders", fields: [sellerId], references: [id])
-  driverId    String?
-  driver      User?         @relation("DriverOrders", fields: [driverId], references: [id])
-  amount      Float
-  status      String        @default("PENDING_PAYMENT")
-  paymentRef  String?
-  currentLat  Float?
-  currentLng  Float?
-  deliveredAt DateTime?
-  messages    ChatMessage[]
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  id                  String        @id @default(uuid())
+  productId           String
+  product             Product       @relation(fields: [productId], references: [id])
+  buyerId             String
+  buyer               User          @relation("BuyerOrders", fields: [buyerId], references: [id])
+  sellerId            String
+  seller              User          @relation("SellerOrders", fields: [sellerId], references: [id])
+  driverId            String?
+  driver              User?         @relation("DriverOrders", fields: [driverId], references: [id])
+  amount              Float
+  status              String        @default("PENDING_PAYMENT")
+  paymentRef          String?
+  currentLat          Float?
+  currentLng          Float?
+  deliveredAt         DateTime?
+  assignedAt          DateTime?
+  vehicleType         String?
+  urgency             String?       @default("STANDARD")
+  distanceKm          Float?
+  deliveryFee         Float?
+  driverEarnings      Float?
+  platformDeliveryFee Float?
+  pickupLat           Float?
+  pickupLng           Float?
+  dropoffLat          Float?
+  dropoffLng          Float?
+  messages            ChatMessage[]
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
 }
 
 model ChatMessage {

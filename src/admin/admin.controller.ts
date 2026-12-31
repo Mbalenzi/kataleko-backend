@@ -1,16 +1,13 @@
-import {
-  Controller,
-  Get,
-  Req,
-  UseGuards,
-  ForbiddenException,
-} from '@nestjs/common';
+import { Controller, Get, Req, UseGuards, ForbiddenException } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { PrismaService } from '../prisma/prisma.service';
 
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? 'admin@kataleko.ug')
   .split(',')
   .map((s) => s.trim().toLowerCase());
+
+const SELLER_SHARE = 0.9;
+const DRIVER_SHARE = 0.88;
 
 @Controller('admin')
 @UseGuards(AuthGuard('jwt'))
@@ -44,7 +41,12 @@ export class AdminController {
     const now = Date.now();
     const delivered = orders.filter((o) => o.status === 'DELIVERED');
     const gmv = delivered.reduce((s, o) => s + o.amount, 0);
-    const commission = Math.round(gmv * 0.15);
+    const deliveryGmv = delivered.reduce((s, o) => s + (o.deliveryFee ?? 0), 0);
+    const salesCommission = delivered.reduce((s, o) => s + (o.amount - Math.round(o.amount * SELLER_SHARE)), 0);
+    const deliveryCommission = delivered.reduce((s, o) => s + (o.platformDeliveryFee ?? 0), 0);
+    const driverPayouts = delivered.reduce((s, o) => s + (o.driverEarnings ?? 0), 0);
+    const platformRevenue = salesCommission + deliveryCommission;
+    const commission = platformRevenue;
 
     const statusCounts: Record<string, number> = {};
     for (const o of orders) statusCounts[o.status] = (statusCounts[o.status] ?? 0) + 1;
@@ -78,12 +80,14 @@ export class AdminController {
       };
     });
 
-    const driverMap = new Map<string, { name: string; deliveries: number; hours: number }>();
+    const driverMap = new Map<string, { name: string; deliveries: number; hours: number; payouts: number }>();
     for (const o of delivered) {
       if (!o.driverId || !o.driver || !o.deliveredAt) continue;
-      const entry = driverMap.get(o.driverId) ?? { name: o.driver.name, deliveries: 0, hours: 0 };
+      const entry = driverMap.get(o.driverId) ?? { name: o.driver.name, deliveries: 0, hours: 0, payouts: 0 };
       entry.deliveries += 1;
-      entry.hours += (o.deliveredAt.getTime() - o.createdAt.getTime()) / 3600000;
+      const start = (o as any).assignedAt ?? o.createdAt;
+      entry.hours += (o.deliveredAt.getTime() - new Date(start).getTime()) / 3600000;
+      entry.payouts += Math.round(o.driverEarnings ?? 0);
       driverMap.set(o.driverId, entry);
     }
     const driverLeague = [...driverMap.values()]
@@ -91,6 +95,7 @@ export class AdminController {
         name: d.name,
         deliveries: d.deliveries,
         avgHours: Math.round((d.hours / d.deliveries) * 10) / 10,
+        payouts: d.payouts,
       }))
       .sort((a, b) => b.deliveries - a.deliveries);
 
@@ -110,6 +115,11 @@ export class AdminController {
     return {
       gmv,
       commission,
+      deliveryGmv,
+      salesCommission,
+      deliveryCommission,
+      driverPayouts,
+      platformRevenue,
       orderCount: orders.length,
       statusCounts,
       usersByRole,

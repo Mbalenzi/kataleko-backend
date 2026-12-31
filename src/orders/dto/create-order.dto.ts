@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsIn } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsNumber, IsIn } from 'class-validator';
 
 export class CreateOrderDto {
   @IsString()
@@ -10,6 +10,22 @@ export class CreateOrderDto {
   buyerPhone: string;
 
   @IsOptional()
-  @IsIn(['MTN_MOMO', 'AIRTEL_MONEY', 'MPESA_DARAJA'])
+  @IsString()
   paymentMethod?: string;
+
+  @IsOptional()
+  @IsString()
+  vehicleType?: string;
+
+  @IsOptional()
+  @IsIn(['ECONOMY', 'STANDARD', 'EXPRESS'])
+  urgency?: string;
+
+  @IsOptional()
+  @IsNumber()
+  dropoffLat?: number;
+
+  @IsOptional()
+  @IsNumber()
+  dropoffLng?: number;
 }

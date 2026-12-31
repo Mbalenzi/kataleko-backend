@@ -1,17 +1,18 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentsService } from '../payments/payments.service';
+import { PricingService, Urgency } from '../pricing/pricing.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { AssignDriverDto } from './dto/assign-driver.dto';
 import { UpdateLocationDto } from './dto/update-location.dto';
-
-const KATALEKO_COMMISSION = 0.15;
+import { SELLER_SHARE } from '../pricing/vehicles';
 
 @Injectable()
 export class OrdersService {
   constructor(
     private prisma: PrismaService,
     private paymentsService: PaymentsService,
+    private pricingService: PricingService,
   ) {}
 
   async initiateCheckout(dto: CreateOrderDto, buyerId: string) {
@@ -26,6 +27,41 @@ export class OrdersService {
 
     const buyer = await this.prisma.user.findUnique({ where: { id: buyerId }, select: { email: true } });
     const method = dto.paymentMethod ?? 'MTN_MOMO';
+    const urgency = (dto.urgency ?? 'STANDARD') as Urgency;
+
+    // Delivery leg: server re-prices from the registry. Client quotes are informational only.
+    let delivery: {
+      vehicleType?: string;
+      distanceKm?: number;
+      deliveryFee?: number;
+      driverEarnings?: number;
+      platformDeliveryFee?: number;
+      pickupLat?: number;
+      pickupLng?: number;
+      dropoffLat?: number;
+      dropoffLng?: number;
+    } = {};
+    let deliveryFee = 0;
+    if (dto.vehicleType && dto.dropoffLat != null && dto.dropoffLng != null) {
+      const { line, pickup } = await this.pricingService.priceSelection(
+        dto.productId,
+        dto.vehicleType,
+        urgency,
+        { lat: dto.dropoffLat, lng: dto.dropoffLng },
+      );
+      deliveryFee = line.total;
+      delivery = {
+        vehicleType: line.vehicle,
+        distanceKm: line.roadKm,
+        deliveryFee: line.total,
+        driverEarnings: line.driverEarnings,
+        platformDeliveryFee: line.platformFee,
+        pickupLat: pickup.lat,
+        pickupLng: pickup.lng,
+        dropoffLat: dto.dropoffLat,
+        dropoffLng: dto.dropoffLng,
+      };
+    }
 
     const order = await this.prisma.order.create({
       data: {
@@ -34,16 +70,19 @@ export class OrdersService {
         sellerId: product.sellerId,
         amount: product.price,
         status: 'PENDING_PAYMENT',
+        urgency,
+        ...delivery,
       },
       include: { product: true, seller: true },
     });
 
+    const payable = product.price + deliveryFee;
     const paymentResult = await this.paymentsService.initiate(
       {
         orderId: order.id,
-        amount: product.price,
+        amount: payable,
         currency: 'UGX',
-        description: `Payment for ${product.title}`,
+        description: `${product.title}${deliveryFee ? ` + delivery (${delivery.vehicleType})` : ''}`,
         payerPhone: dto.buyerPhone,
         email: buyer?.email,
         network: method,
@@ -58,6 +97,8 @@ export class OrdersService {
 
     return {
       order: updatedOrder,
+      payable,
+      deliveryFee,
       provider: 'KATALEKO_PAYMENTS_GATEWAY',
       paymentResult,
       message: paymentResult.message ?? 'Payment prompt initiated.',
@@ -110,7 +151,7 @@ export class OrdersService {
 
     return this.prisma.order.update({
       where: { id: orderId },
-      data: { driverId: dto.driverId, status: 'IN_TRANSIT' },
+      data: { driverId: dto.driverId, status: 'IN_TRANSIT', assignedAt: new Date() },
     });
   }
 
@@ -134,24 +175,40 @@ export class OrdersService {
       throw new BadRequestException(`Cannot deliver from status ${order.status}`);
     }
 
-    const net = order.amount * (1 - KATALEKO_COMMISSION);
-    const commission = order.amount - net;
+    // Two-legged release: product leg (90/10) + delivery leg (88/12), computed from stored truth.
+    const sellerNet = Math.round(order.amount * SELLER_SHARE);
+    const salesCommission = order.amount - sellerNet;
+    const driverPay = order.driverId ? Math.round(order.driverEarnings ?? 0) : 0;
+    const deliveryCommission = Math.round((order.deliveryFee ?? 0) - (order.driverEarnings ?? 0));
 
-    const [updatedOrder] = await this.prisma.$transaction([
+    const ops: any[] = [
       this.prisma.order.update({
         where: { id: orderId },
         data: { status: 'DELIVERED', deliveredAt: new Date() },
       }),
-      this.prisma.wallet.update({
+      this.prisma.wallet.upsert({
         where: { userId: order.sellerId },
-        data: { balance: { increment: net } },
+        update: { balance: { increment: sellerNet } },
+        create: { userId: order.sellerId, balance: sellerNet },
       }),
-    ]);
+    ];
+    if (driverPay > 0 && order.driverId) {
+      ops.push(
+        this.prisma.wallet.upsert({
+          where: { userId: order.driverId },
+          update: { balance: { increment: driverPay } },
+          create: { userId: order.driverId, balance: driverPay },
+        }),
+      );
+    }
+    const [updatedOrder] = await this.prisma.$transaction(ops);
 
     return {
-      message: '✅ Delivery confirmed. Escrow released.',
-      releasedToSeller: net,
-      katalekoCommission: commission,
+      message: '✅ Delivery confirmed. Two-legged escrow released.',
+      releasedToSeller: sellerNet,
+      salesCommission,
+      driverPayout: driverPay,
+      deliveryCommission,
       order: updatedOrder,
     };
   }
