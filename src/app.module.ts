@@ -1,6 +1,7 @@
 import { AdminModule } from './admin/admin.module';
 import { WithdrawalsModule } from './withdrawals/withdrawals.module';
 import { PricingModule } from './pricing/pricing.module';
+import { DispatchModule } from './dispatch/dispatch.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller';
@@ -23,6 +24,7 @@ import { ChatModule } from './chat/chat.module';
     AdminModule,
     WithdrawalsModule,
     PricingModule,
+    DispatchModule,
   ],
   controllers: [AppController],
   providers: [AppService, PrismaService],

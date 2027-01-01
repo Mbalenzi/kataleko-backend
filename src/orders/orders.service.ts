@@ -160,6 +160,11 @@ export class OrdersService {
     if (order.driverId !== userId) throw new ForbiddenException('Only the assigned driver can update location');
     if (order.status !== 'IN_TRANSIT') throw new BadRequestException('Order is not in transit');
 
+        // Feed the dispatch queue: a driver's live position decides who rings next.
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { lastLat: dto.lat, lastLng: dto.lng },
+    });
     return this.prisma.order.update({
       where: { id: orderId },
       data: { currentLat: dto.lat, currentLng: dto.lng },

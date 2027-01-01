@@ -18,6 +18,10 @@ model User {
   updatedAt      DateTime @updatedAt
   homeLat        Float?
   homeLng        Float?
+  vehicleType    String?
+  acceptingJobs  Boolean  @default(true)
+  lastLat        Float?
+  lastLng        Float?
 
   wallet         Wallet?
   products       Product[]
@@ -26,6 +30,7 @@ model User {
   ordersAsDriver Order[] @relation("DriverOrders")
   chatMessages   ChatMessage[] @relation("ChatSender")
   withdrawals    Withdrawal[]
+  offers         DispatchOffer[] @relation("DriverOffers")
 }
 
 model Wallet {
@@ -57,28 +62,29 @@ model Product {
   seller       User      @relation(fields: [sellerId], references: [id])
   orders       Order[]
   createdAt    DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  updatedAt    DateTime  @updatedAt
 }
 
 model Order {
-  id                  String        @id @default(uuid())
+  id                  String          @id @default(uuid())
   productId           String
-  product             Product       @relation(fields: [productId], references: [id])
+  product             Product         @relation(fields: [productId], references: [id])
   buyerId             String
-  buyer               User          @relation("BuyerOrders", fields: [buyerId], references: [id])
+  buyer               User            @relation("BuyerOrders", fields: [buyerId], references: [id])
   sellerId            String
-  seller              User          @relation("SellerOrders", fields: [sellerId], references: [id])
+  seller              User            @relation("SellerOrders", fields: [sellerId], references: [id])
   driverId            String?
-  driver              User?         @relation("DriverOrders", fields: [driverId], references: [id])
+  driver              User?           @relation("DriverOrders", fields: [driverId], references: [id])
   amount              Float
-  status              String        @default("PENDING_PAYMENT")
+  status              String          @default("PENDING_PAYMENT")
   paymentRef          String?
   currentLat          Float?
   currentLng          Float?
   deliveredAt         DateTime?
   assignedAt          DateTime?
+  dispatchRequestedAt DateTime?
   vehicleType         String?
-  urgency             String?       @default("STANDARD")
+  urgency             String?         @default("STANDARD")
   distanceKm          Float?
   deliveryFee         Float?
   driverEarnings      Float?
@@ -88,8 +94,9 @@ model Order {
   dropoffLat          Float?
   dropoffLng          Float?
   messages            ChatMessage[]
-  createdAt           DateTime      @default(now())
-  updatedAt           DateTime      @updatedAt
+  offers              DispatchOffer[]
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
 }
 
 model ChatMessage {
@@ -116,5 +123,23 @@ model Withdrawal {
   processedAt DateTime?
 
   @@index([userId])
+  @@index([status])
+}
+
+model DispatchOffer {
+  id          String    @id @default(uuid())
+  orderId     String
+  order       Order     @relation(fields: [orderId], references: [id])
+  driverId    String
+  driver      User      @relation("DriverOffers", fields: [driverId], references: [id])
+  status      String    @default("PENDING")
+  distanceKm  Float?
+  earnings    Float?
+  offeredAt   DateTime  @default(now())
+  expiresAt   DateTime
+  respondedAt DateTime?
+
+  @@index([orderId])
+  @@index([driverId])
   @@index([status])
 }
