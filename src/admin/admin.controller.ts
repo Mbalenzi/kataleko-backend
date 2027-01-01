@@ -7,7 +7,6 @@ const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? 'admin@kataleko.ug')
   .map((s) => s.trim().toLowerCase());
 
 const SELLER_SHARE = 0.9;
-const DRIVER_SHARE = 0.88;
 
 @Controller('admin')
 @UseGuards(AuthGuard('jwt'))
@@ -41,10 +40,13 @@ export class AdminController {
     const now = Date.now();
     const delivered = orders.filter((o) => o.status === 'DELIVERED');
     const gmv = delivered.reduce((s, o) => s + o.amount, 0);
-    const deliveryGmv = delivered.reduce((s, o) => s + (o.deliveryFee ?? 0), 0);
+
+    // No-ride-no-fare: delivery economics count ONLY orders a driver actually rode.
+    const ridden = delivered.filter((o) => o.driverId);
+    const deliveryGmv = ridden.reduce((s, o) => s + (o.deliveryFee ?? 0), 0);
     const salesCommission = delivered.reduce((s, o) => s + (o.amount - Math.round(o.amount * SELLER_SHARE)), 0);
-    const deliveryCommission = delivered.reduce((s, o) => s + (o.platformDeliveryFee ?? 0), 0);
-    const driverPayouts = delivered.reduce((s, o) => s + (o.driverEarnings ?? 0), 0);
+    const deliveryCommission = ridden.reduce((s, o) => s + Math.round((o.deliveryFee ?? 0) - (o.driverEarnings ?? 0)), 0);
+    const driverPayouts = ridden.reduce((s, o) => s + Math.round(o.driverEarnings ?? 0), 0);
     const platformRevenue = salesCommission + deliveryCommission;
     const commission = platformRevenue;
 
@@ -81,14 +83,14 @@ export class AdminController {
     });
 
     const driverMap = new Map<string, { name: string; deliveries: number; hours: number; payouts: number }>();
-    for (const o of delivered) {
-      if (!o.driverId || !o.driver || !o.deliveredAt) continue;
-      const entry = driverMap.get(o.driverId) ?? { name: o.driver.name, deliveries: 0, hours: 0, payouts: 0 };
+    for (const o of ridden) {
+      if (!o.driver || !o.deliveredAt) continue;
+      const entry = driverMap.get(o.driverId as string) ?? { name: o.driver.name, deliveries: 0, hours: 0, payouts: 0 };
       entry.deliveries += 1;
       const start = (o as any).assignedAt ?? o.createdAt;
       entry.hours += (o.deliveredAt.getTime() - new Date(start).getTime()) / 3600000;
       entry.payouts += Math.round(o.driverEarnings ?? 0);
-      driverMap.set(o.driverId, entry);
+      driverMap.set(o.driverId as string, entry);
     }
     const driverLeague = [...driverMap.values()]
       .map((d) => ({

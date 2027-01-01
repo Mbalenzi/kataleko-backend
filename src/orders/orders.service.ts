@@ -29,7 +29,6 @@ export class OrdersService {
     const method = dto.paymentMethod ?? 'MTN_MOMO';
     const urgency = (dto.urgency ?? 'STANDARD') as Urgency;
 
-    // Delivery leg: server re-prices from the registry. Client quotes are informational only.
     let delivery: {
       vehicleType?: string;
       distanceKm?: number;
@@ -175,11 +174,15 @@ export class OrdersService {
       throw new BadRequestException(`Cannot deliver from status ${order.status}`);
     }
 
-    // Two-legged release: product leg (90/10) + delivery leg (88/12), computed from stored truth.
+    // Two-legged release with the no-ride-no-fare rule:
+    // product leg 90/10 always; delivery leg 88/12 ONLY if a driver actually rode.
     const sellerNet = Math.round(order.amount * SELLER_SHARE);
     const salesCommission = order.amount - sellerNet;
-    const driverPay = order.driverId ? Math.round(order.driverEarnings ?? 0) : 0;
-    const deliveryCommission = Math.round((order.deliveryFee ?? 0) - (order.driverEarnings ?? 0));
+    const hadDriver = !!order.driverId;
+    const fare = order.deliveryFee ?? 0;
+    const driverPay = hadDriver ? Math.round(order.driverEarnings ?? 0) : 0;
+    const deliveryCommission = hadDriver ? fare - driverPay : 0;
+    const fareRefund = !hadDriver && fare > 0 ? fare : 0;
 
     const ops: any[] = [
       this.prisma.order.update({
@@ -192,23 +195,35 @@ export class OrdersService {
         create: { userId: order.sellerId, balance: sellerNet },
       }),
     ];
-    if (driverPay > 0 && order.driverId) {
+    if (hadDriver && driverPay > 0) {
       ops.push(
         this.prisma.wallet.upsert({
-          where: { userId: order.driverId },
+          where: { userId: order.driverId as string },
           update: { balance: { increment: driverPay } },
-          create: { userId: order.driverId, balance: driverPay },
+          create: { userId: order.driverId as string, balance: driverPay },
+        }),
+      );
+    }
+    if (fareRefund > 0) {
+      ops.push(
+        this.prisma.wallet.upsert({
+          where: { userId: order.buyerId },
+          update: { balance: { increment: fareRefund } },
+          create: { userId: order.buyerId, balance: fareRefund },
         }),
       );
     }
     const [updatedOrder] = await this.prisma.$transaction(ops);
 
     return {
-      message: '✅ Delivery confirmed. Two-legged escrow released.',
+      message: hadDriver
+        ? '✅ Delivery confirmed. Two-legged escrow released.'
+        : '✅ Delivery confirmed. No driver rode — delivery fare refunded to buyer.',
       releasedToSeller: sellerNet,
       salesCommission,
       driverPayout: driverPay,
       deliveryCommission,
+      fareRefund,
       order: updatedOrder,
     };
   }
