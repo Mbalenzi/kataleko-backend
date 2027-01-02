@@ -18,6 +18,8 @@ const NEUTRAL_RATING = 4.0;   // unrated drivers ring as solid fours, never last
 export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DispatchService.name);
   private sweepTimer?: NodeJS.Timeout;
+  // 🔒 ONE FLIGHT PER ORDER: concurrent polls can never birth duplicate rings.
+  private readonly locks = new Set<string>();
 
   constructor(private prisma: PrismaService) {}
 
@@ -51,18 +53,32 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return d.ratingCount > 0 ? d.ratingAvg : NEUTRAL_RATING;
   }
 
-  // Expires dead offers AND keeps every driverless escrow order ringing (rounds + cooldown).
+  // Sweeps timeouts, heals duplicate/stray PENDING offers, keeps live chains ringing.
   async sweep(): Promise<number> {
     const now = new Date();
-    const expired = await this.prisma.dispatchOffer.findMany({
-      where: { status: 'PENDING', expiresAt: { lt: now } },
+
+    const pend = await this.prisma.dispatchOffer.findMany({
+      where: { status: 'PENDING' },
+      include: { order: { select: { id: true, status: true, driverId: true } } },
+      orderBy: { offeredAt: 'desc' },
     });
-    for (const off of expired) {
-      await this.prisma.dispatchOffer.update({
-        where: { id: off.id },
+
+    const kill: string[] = [];
+    const seenOrder = new Set<string>();
+    for (const off of pend) {
+      const staleOrder = off.order.status !== 'IN_ESCROW' || !!off.order.driverId;
+      const timedOut = off.expiresAt.getTime() < now.getTime();
+      const duplicate = seenOrder.has(off.orderId);
+      if (!timedOut) seenOrder.add(off.orderId);
+      if (staleOrder || timedOut || duplicate) kill.push(off.id);
+    }
+    if (kill.length) {
+      await this.prisma.dispatchOffer.updateMany({
+        where: { id: { in: kill } },
         data: { status: 'EXPIRED', respondedAt: now },
       });
     }
+
     const waiting = await this.prisma.order.findMany({
       where: { status: 'IN_ESCROW', driverId: null },
       select: { id: true },
@@ -70,8 +86,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     for (const w of waiting) {
       await this.startChain(w.id);
     }
-    if (expired.length) this.logger.log(`Swept ${expired.length} expired offer(s) — chain rolled on`);
-    return expired.length;
+    if (kill.length) this.logger.log(`Swept ${kill.length} dead/duplicate offer(s)`);
+    return kill.length;
   }
 
   private async pickupOf(order: any) {
@@ -121,44 +137,56 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  // 🔔 THE IMMORTAL CHAIN: rings the top-ranked driver of the current round;
-  // when the round exhausts, waits out the cooldown, then starts a NEW round
-  // that re-rings everyone. force=true (seller retry) skips the cooldown.
   async startChain(orderId: string, force = false) {
+    if (this.locks.has(orderId)) return null;
+    this.locks.add(orderId);
+    try {
+      return await this.runChain(orderId, force);
+    } finally {
+      this.locks.delete(orderId);
+    }
+  }
+
+  // 🔔 THE IMMORTAL CHAIN, now with three laws:
+  // 1) one live ring per order, 2) no fare → no ring, 3) declined drivers are out
+  //    (silent drivers return each new round; seller retry may re-ring decliners).
+  private async runChain(orderId: string, force: boolean) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order || order.status !== 'IN_ESCROW' || order.driverId) return null;
+    if ((order.deliveryFee ?? 0) <= 0) return null; // legacy unfare'd orders never buzz phones
 
-    const pending = await this.prisma.dispatchOffer.count({
-      where: { orderId, status: 'PENDING' },
-    });
+    const pending = await this.prisma.dispatchOffer.count({ where: { orderId, status: 'PENDING' } });
     if (pending > 0) return null;
 
     const pickup = await this.pickupOf(order);
-    const roundStart = order.dispatchRequestedAt ?? new Date(0);
-    const offersInRound = await this.prisma.dispatchOffer.findMany({
-      where: { orderId, offeredAt: { gte: roundStart } },
-      select: { driverId: true, offeredAt: true },
+    const rejected = await this.prisma.dispatchOffer.findMany({
+      where: { orderId, status: 'REJECTED' },
+      select: { driverId: true },
     });
-    let queue = await this.rankedDrivers(
-      order,
-      pickup,
-      offersInRound.map((o) => o.driverId),
-    );
+    const declinedIds = force ? [] : rejected.map((r) => r.driverId);
+
+    const roundStart = order.dispatchRequestedAt ?? new Date(0);
+    const roundOffers = await this.prisma.dispatchOffer.findMany({
+      where: { orderId, offeredAt: { gte: roundStart } },
+      select: { driverId: true },
+    });
+    const roundIds = roundOffers.map((o) => o.driverId);
+
+    let queue = await this.rankedDrivers(order, pickup, [...new Set([...declinedIds, ...roundIds])]);
 
     if (queue.length === 0) {
-      const allOffers = await this.prisma.dispatchOffer.findMany({
+      const fresh = await this.rankedDrivers(order, pickup, declinedIds);
+      if (fresh.length === 0) return null; // everyone declined — only a seller retry revives it
+      const last = await this.prisma.dispatchOffer.findFirst({
         where: { orderId },
-        select: { offeredAt: true },
         orderBy: { offeredAt: 'desc' },
+        select: { offeredAt: true },
       });
-      const lastAt = allOffers[0]?.offeredAt ?? roundStart;
+      const lastAt = last?.offeredAt ?? roundStart;
       const cooled = Date.now() - lastAt.getTime() >= COOLDOWN_SECONDS * 1000;
       if (!force && !cooled) return null;
-      if (allOffers.length === 0 && !force && !cooled) return null;
-      // NEW ROUND: forget who already passed, ring the best score again.
       await this.prisma.order.update({ where: { id: orderId }, data: { dispatchRequestedAt: new Date() } });
-      queue = await this.rankedDrivers(order, pickup, []);
-      if (queue.length === 0) return null;
+      queue = fresh;
     }
 
     const offer = await this.makeOffer(order, queue[0]);
@@ -174,6 +202,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (order.sellerId !== userId) throw new ForbiddenException('Only the seller can retry dispatch');
     if (order.status !== 'IN_ESCROW') throw new BadRequestException('Order must be IN_ESCROW before dispatch');
     if (order.driverId) throw new BadRequestException('Order already has a driver');
+    if ((order.deliveryFee ?? 0) <= 0) {
+      throw new BadRequestException('Legacy order without a priced delivery — assign a driver manually from Orders');
+    }
 
     await this.sweep();
     const pending = await this.prisma.dispatchOffer.count({ where: { orderId, status: 'PENDING' } });
@@ -199,7 +230,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         take: 20,
       }),
     ]);
-    return { offers: offers.map((o) => this.pubOffer(o)), history: history.map((o) => this.pubOffer(o)) };
+    // Defensive: one card per order, ever.
+    const seen = new Set<string>();
+    const deduped = offers.filter((o) => {
+      if (seen.has(o.orderId)) return false;
+      seen.add(o.orderId);
+      return true;
+    });
+    return { offers: deduped.map((o) => this.pubOffer(o)), history: history.map((o) => this.pubOffer(o)) };
   }
 
   async respond(offerId: string, driverId: string, accept: boolean) {
@@ -292,11 +330,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       include: { driver: { select: { name: true, ratingAvg: true, ratingCount: true } } },
       orderBy: { offeredAt: 'asc' },
     });
+
     let state: string;
     if (order.driverId) state = 'ASSIGNED';
+    else if ((order.deliveryFee ?? 0) <= 0) state = 'NO_FARE';
     else if (offers.some((o) => o.status === 'PENDING')) state = 'OFFERING';
-    else if (order.dispatchRequestedAt) state = 'COOLDOWN';
-    else state = 'IDLE';
+    else {
+      const declinedIds = offers.filter((o) => o.status === 'REJECTED').map((o) => o.driverId);
+      const pickup = await this.pickupOf(order);
+      const fresh = await this.rankedDrivers(order, pickup, declinedIds);
+      state = fresh.length === 0 ? 'EXHAUSTED' : 'COOLDOWN';
+    }
+
     return {
       orderId,
       state,
