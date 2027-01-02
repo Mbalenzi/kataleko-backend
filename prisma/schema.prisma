@@ -58,7 +58,7 @@ model Product {
   images       String[]
   weightKg     Float     @default(1)
   lengthCm     Float?
-  widthCm      Float?
+  widthCm     Float?
   heightCm     Float?
   sellerId     String
   seller       User      @relation(fields: [sellerId], references: [id])
