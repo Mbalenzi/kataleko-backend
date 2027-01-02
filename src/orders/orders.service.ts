@@ -27,42 +27,33 @@ export class OrdersService {
     if (product.quantity <= 0) throw new BadRequestException('Product out of stock');
     if (product.sellerId === buyerId) throw new BadRequestException('Cannot buy your own product');
 
+    // 🚨 Every order ships with a priced ride: no vehicle, no checkout.
+    if (!dto.vehicleType || dto.dropoffLat == null || dto.dropoffLng == null) {
+      throw new BadRequestException('Select a delivery vehicle and drop-off location before paying');
+    }
+
     const buyer = await this.prisma.user.findUnique({ where: { id: buyerId }, select: { email: true } });
     const method = dto.paymentMethod ?? 'MTN_MOMO';
     const urgency = (dto.urgency ?? 'STANDARD') as Urgency;
 
-    let delivery: {
-      vehicleType?: string;
-      distanceKm?: number;
-      deliveryFee?: number;
-      driverEarnings?: number;
-      platformDeliveryFee?: number;
-      pickupLat?: number;
-      pickupLng?: number;
-      dropoffLat?: number;
-      dropoffLng?: number;
-    } = {};
-    let deliveryFee = 0;
-    if (dto.vehicleType && dto.dropoffLat != null && dto.dropoffLng != null) {
-      const { line, pickup } = await this.pricingService.priceSelection(
-        dto.productId,
-        dto.vehicleType,
-        urgency,
-        { lat: dto.dropoffLat, lng: dto.dropoffLng },
-      );
-      deliveryFee = line.total;
-      delivery = {
-        vehicleType: line.vehicle,
-        distanceKm: line.roadKm,
-        deliveryFee: line.total,
-        driverEarnings: line.driverEarnings,
-        platformDeliveryFee: line.platformFee,
-        pickupLat: pickup.lat,
-        pickupLng: pickup.lng,
-        dropoffLat: dto.dropoffLat,
-        dropoffLng: dto.dropoffLng,
-      };
-    }
+    const { line, pickup } = await this.pricingService.priceSelection(
+      dto.productId,
+      dto.vehicleType,
+      urgency,
+      { lat: dto.dropoffLat, lng: dto.dropoffLng },
+    );
+    const deliveryFee = line.total;
+    const delivery = {
+      vehicleType: line.vehicle,
+      distanceKm: line.roadKm,
+      deliveryFee: line.total,
+      driverEarnings: line.driverEarnings,
+      platformDeliveryFee: line.platformFee,
+      pickupLat: pickup.lat,
+      pickupLng: pickup.lng,
+      dropoffLat: dto.dropoffLat,
+      dropoffLng: dto.dropoffLng,
+    };
 
     const order = await this.prisma.order.create({
       data: {
@@ -83,7 +74,7 @@ export class OrdersService {
         orderId: order.id,
         amount: payable,
         currency: 'UGX',
-        description: `${product.title}${deliveryFee ? ` + delivery (${delivery.vehicleType})` : ''}`,
+        description: `${product.title} + delivery (${delivery.vehicleType})`,
         payerPhone: dto.buyerPhone,
         email: buyer?.email,
         network: method,
