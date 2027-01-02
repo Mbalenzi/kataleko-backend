@@ -17,6 +17,28 @@ export class OrdersService {
     private dispatchService: DispatchService,
   ) {}
 
+    async updateDriverLocation(driverId: string, lat: number, lng: number) {
+    // Update driver's last known position
+    await this.prisma.user.update({
+      where: { id: driverId },
+      data: {
+        lastLat: lat,
+        lastLng: lng,
+        lastLocationAt: new Date(),
+      },
+    });
+
+    // Get all in-transit orders for this driver
+    const orders = await this.prisma.order.findMany({
+      where: { driverId, status: 'IN_TRANSIT' },
+      select: { id: true },
+    });
+
+    // In a production system, you'd push these updates via WebSocket
+    // For now, clients will poll the /dispatch/orders/:id/status endpoint
+    return { updated: orders.length };
+  }
+
   async initiateCheckout(dto: CreateOrderDto, buyerId: string) {
     const product = await this.prisma.product.findUnique({
       where: { id: dto.productId },

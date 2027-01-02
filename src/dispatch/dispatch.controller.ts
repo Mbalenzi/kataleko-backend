@@ -52,6 +52,11 @@ export class DispatchController {
     return this.dispatch.rate(dto.orderId, this.uid(req), dto.rating);
   }
 
+  @Get('live/:orderId')
+  live(@Req() req: any, @Param('orderId') orderId: string) {
+    return this.dispatch.live(orderId, this.uid(req));
+  }
+
   @Get('status/:orderId')
   status(@Param('orderId') orderId: string) {
     return this.dispatch.status(orderId);

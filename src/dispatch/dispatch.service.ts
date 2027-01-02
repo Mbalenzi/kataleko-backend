@@ -11,14 +11,15 @@ import { PrismaService } from '../prisma/prisma.service';
 
 const OFFER_TTL_SECONDS = Number(process.env.OFFER_TTL_SECONDS ?? 60);
 const COOLDOWN_SECONDS = Number(process.env.DISPATCH_COOLDOWN_SECONDS ?? 90);
-const RATING_HANDICAP_KM = 2; // each star below five costs 2 km of rank
-const NEUTRAL_RATING = 4.0;   // unrated drivers ring as solid fours, never last
+const RATING_HANDICAP_KM = 2;
+const NEUTRAL_RATING = 4.0;
+const PICKUP_RADIUS_KM = 0.2;
+const ARRIVAL_RADIUS_KM = 0.15;
 
 @Injectable()
 export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DispatchService.name);
   private sweepTimer?: NodeJS.Timeout;
-  // 🔒 ONE FLIGHT PER ORDER: concurrent polls can never birth duplicate rings.
   private readonly locks = new Set<string>();
 
   constructor(private prisma: PrismaService) {}
@@ -53,10 +54,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return d.ratingCount > 0 ? d.ratingAvg : NEUTRAL_RATING;
   }
 
-  // Sweeps timeouts, heals duplicate/stray PENDING offers, keeps live chains ringing.
   async sweep(): Promise<number> {
     const now = new Date();
-
     const pend = await this.prisma.dispatchOffer.findMany({
       where: { status: 'PENDING' },
       include: { order: { select: { id: true, status: true, driverId: true } } },
@@ -101,7 +100,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return { lat: seller?.homeLat ?? 0.35, lng: seller?.homeLng ?? 32.75 };
   }
 
-  // Nearest AND best-rated first: score = distance + 2 km per star below five.
   private async rankedDrivers(order: any, pickup: { lat: number; lng: number }, excludeIds: string[]) {
     const drivers = await this.prisma.user.findMany({
       where: {
@@ -147,13 +145,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  // 🔔 THE IMMORTAL CHAIN, now with three laws:
-  // 1) one live ring per order, 2) no fare → no ring, 3) declined drivers are out
-  //    (silent drivers return each new round; seller retry may re-ring decliners).
   private async runChain(orderId: string, force: boolean) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order || order.status !== 'IN_ESCROW' || order.driverId) return null;
-    if ((order.deliveryFee ?? 0) <= 0) return null; // legacy unfare'd orders never buzz phones
+    if ((order.deliveryFee ?? 0) <= 0) return null;
 
     const pending = await this.prisma.dispatchOffer.count({ where: { orderId, status: 'PENDING' } });
     if (pending > 0) return null;
@@ -176,7 +171,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     if (queue.length === 0) {
       const fresh = await this.rankedDrivers(order, pickup, declinedIds);
-      if (fresh.length === 0) return null; // everyone declined — only a seller retry revives it
+      if (fresh.length === 0) return null;
       const last = await this.prisma.dispatchOffer.findFirst({
         where: { orderId },
         orderBy: { offeredAt: 'desc' },
@@ -219,7 +214,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     await this.sweep();
     const [offers, history] = await Promise.all([
       this.prisma.dispatchOffer.findMany({
-        where: { driverId, status: 'PENDING' },
+        where: {
+          driverId,
+          status: 'PENDING',
+          order: { status: 'IN_ESCROW', driverId: null }, // 🔒 never ring a job someone already owns
+        },
         include: { order: { include: { product: { select: { title: true } } } } },
         orderBy: { expiresAt: 'asc' },
       }),
@@ -230,7 +229,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         take: 20,
       }),
     ]);
-    // Defensive: one card per order, ever.
     const seen = new Set<string>();
     const deduped = offers.filter((o) => {
       if (seen.has(o.orderId)) return false;
@@ -240,6 +238,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return { offers: deduped.map((o) => this.pubOffer(o)), history: history.map((o) => this.pubOffer(o)) };
   }
 
+  // 🔒 EXCLUSIVE ACCEPT: one transaction, double-checked — two drivers can never win the same job.
   async respond(offerId: string, driverId: string, accept: boolean) {
     await this.sweep();
     const offer = await this.prisma.dispatchOffer.findUnique({
@@ -265,7 +264,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (accept) {
       const order = offer.order;
       if (order.status !== 'IN_ESCROW' || order.driverId) {
-        throw new BadRequestException('Order is no longer awaiting a driver');
+        throw new BadRequestException('Another driver already took this order');
       }
       const [updated] = await this.prisma.$transaction([
         this.prisma.dispatchOffer.update({
@@ -277,11 +276,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           data: { status: 'EXPIRED', respondedAt: now },
         }),
         this.prisma.order.update({
-          where: { id: order.id },
+          where: { id: order.id, driverId: null, status: 'IN_ESCROW' }, // conditional write = race-proof
           data: { driverId, status: 'IN_TRANSIT', assignedAt: now },
         }),
       ]);
-      return { state: 'ASSIGNED', order: updated };
+      if (!updated) throw new BadRequestException('Another driver already took this order');
+      return { state: 'ASSIGNED', orderId: order.id };
     }
 
     await this.prisma.dispatchOffer.update({
@@ -316,6 +316,81 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.prisma.order.update({ where: { id: orderId }, data: { driverRated: true } }),
     ]);
     return { driverName: driver.name, ratingAvg: avg, ratingCount: count };
+  }
+
+  // 📍 LIVE TRACKING: leg engine + arrival detection + contact sharing, for the three parties only.
+  async live(orderId: string, userId: string) {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        product: { select: { title: true } },
+        buyer: { select: { id: true, name: true, phone: true } },
+        seller: { select: { id: true, name: true, phone: true } },
+        driver: { select: { id: true, name: true, phone: true, ratingAvg: true, ratingCount: true } },
+      },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.buyerId !== userId && order.sellerId !== userId && order.driverId !== userId) {
+      throw new ForbiddenException('Only the buyer, seller or driver of this order can track it');
+    }
+
+    const pickup = await this.pickupOf(order);
+    const dropoff =
+      order.dropoffLat != null && order.dropoffLng != null
+        ? { lat: order.dropoffLat, lng: order.dropoffLng }
+        : null;
+    const driverPos =
+      order.currentLat != null && order.currentLng != null
+        ? { lat: order.currentLat, lng: order.currentLng }
+        : null;
+
+    let leg = 'WAITING';
+    let arrived = false;
+    let progress = 0;
+    let etaMinutes: number | null = null;
+    let distToPickup: number | null = null;
+    let distToDropoff: number | null = null;
+
+    if (order.driverId && driverPos && dropoff) {
+      distToPickup = Math.round(this.haversineKm(driverPos.lat, driverPos.lng, pickup.lat, pickup.lng) * 10) / 10;
+      distToDropoff = Math.round(this.haversineKm(driverPos.lat, driverPos.lng, dropoff.lat, dropoff.lng) * 10) / 10;
+      const total = Math.max(0.1, this.haversineKm(pickup.lat, pickup.lng, dropoff.lat, dropoff.lng));
+      arrived = distToDropoff <= ARRIVAL_RADIUS_KM;
+      leg = arrived ? 'ARRIVED' : distToPickup <= PICKUP_RADIUS_KM ? 'TO_DROPOFF' : 'TO_PICKUP';
+      progress = Math.max(0, Math.min(100, Math.round((1 - distToDropoff / total) * 100)));
+      etaMinutes = arrived ? 0 : Math.max(1, Math.ceil(((leg === 'TO_PICKUP' ? distToPickup : distToDropoff) / 30) * 60));
+    }
+
+    const contacts: { role: string; name: string; phone: string | null }[] = [];
+    if (order.driverId) {
+      const drv = { role: 'driver', name: order.driver?.name ?? 'Driver', phone: order.driver?.phone ?? null };
+      const byr = { role: 'buyer', name: order.buyer.name, phone: order.buyer.phone ?? null };
+      const slr = { role: 'seller', name: order.seller.name, phone: order.seller.phone ?? null };
+      if (userId === order.buyerId) contacts.push(drv, slr);
+      else if (userId === order.sellerId) contacts.push(drv, byr);
+      else contacts.push(byr, slr);
+    }
+
+    return {
+      orderId: order.id,
+      status: order.status,
+      productTitle: order.product.title,
+      vehicleType: order.vehicleType,
+      deliveryFee: order.deliveryFee,
+      driverEarnings: order.driverEarnings,
+      driverName: order.driver?.name ?? null,
+      driverRating: order.driver && order.driver.ratingCount > 0 ? order.driver.ratingAvg : null,
+      leg,
+      arrived,
+      progress,
+      etaMinutes,
+      distToPickup,
+      distToDropoff,
+      pickup,
+      dropoff,
+      driverPos,
+      contacts,
+    };
   }
 
   async status(orderId: string) {
