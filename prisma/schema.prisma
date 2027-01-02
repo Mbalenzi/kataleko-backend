@@ -22,6 +22,8 @@ model User {
   acceptingJobs  Boolean  @default(true)
   lastLat        Float?
   lastLng        Float?
+  ratingAvg      Float    @default(0)
+  ratingCount    Int      @default(0)
 
   wallet         Wallet?
   products       Product[]
@@ -83,6 +85,7 @@ model Order {
   deliveredAt         DateTime?
   assignedAt          DateTime?
   dispatchRequestedAt DateTime?
+  driverRated         Boolean         @default(false)
   vehicleType         String?
   urgency             String?         @default("STANDARD")
   distanceKm          Float?
@@ -134,6 +137,7 @@ model DispatchOffer {
   driver      User      @relation("DriverOffers", fields: [driverId], references: [id])
   status      String    @default("PENDING")
   distanceKm  Float?
+  scoreKm     Float?
   earnings    Float?
   offeredAt   DateTime  @default(now())
   expiresAt   DateTime

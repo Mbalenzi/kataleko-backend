@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, ForbiddenException 
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentsService } from '../payments/payments.service';
 import { PricingService, Urgency } from '../pricing/pricing.service';
+import { DispatchService } from '../dispatch/dispatch.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { AssignDriverDto } from './dto/assign-driver.dto';
 import { UpdateLocationDto } from './dto/update-location.dto';
@@ -13,6 +14,7 @@ export class OrdersService {
     private prisma: PrismaService,
     private paymentsService: PaymentsService,
     private pricingService: PricingService,
+    private dispatchService: DispatchService,
   ) {}
 
   async initiateCheckout(dto: CreateOrderDto, buyerId: string) {
@@ -133,10 +135,14 @@ export class OrdersService {
       throw new BadRequestException(verification.message ?? 'Provider has not confirmed this payment yet');
     }
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id: orderId },
       data: { status: 'IN_ESCROW' },
     });
+
+    // 🔔 Escrow funded = the ring chain starts by itself. No seller action needed.
+    this.dispatchService.startChain(orderId).catch(() => {});
+    return updated;
   }
 
   async assignDriver(orderId: string, dto: AssignDriverDto, userId: string) {
@@ -160,7 +166,6 @@ export class OrdersService {
     if (order.driverId !== userId) throw new ForbiddenException('Only the assigned driver can update location');
     if (order.status !== 'IN_TRANSIT') throw new BadRequestException('Order is not in transit');
 
-        // Feed the dispatch queue: a driver's live position decides who rings next.
     await this.prisma.user.update({
       where: { id: userId },
       data: { lastLat: dto.lat, lastLng: dto.lng },
@@ -179,8 +184,6 @@ export class OrdersService {
       throw new BadRequestException(`Cannot deliver from status ${order.status}`);
     }
 
-    // Two-legged release with the no-ride-no-fare rule:
-    // product leg 90/10 always; delivery leg 88/12 ONLY if a driver actually rode.
     const sellerNet = Math.round(order.amount * SELLER_SHARE);
     const salesCommission = order.amount - sellerNet;
     const hadDriver = !!order.driverId;

@@ -1,11 +1,21 @@
 import { Body, Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { IsString } from 'class-validator';
+import { IsInt, IsString, Max, Min } from 'class-validator';
 import { DispatchService } from './dispatch.service';
 
 export class RequestDispatchDto {
   @IsString()
   orderId: string;
+}
+
+export class RateDto {
+  @IsString()
+  orderId: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  rating: number;
 }
 
 @Controller('dispatch')
@@ -35,6 +45,11 @@ export class DispatchController {
   @Post('offers/:id/reject')
   reject(@Req() req: any, @Param('id') id: string) {
     return this.dispatch.respond(id, this.uid(req), false);
+  }
+
+  @Post('rate')
+  rate(@Req() req: any, @Body() dto: RateDto) {
+    return this.dispatch.rate(dto.orderId, this.uid(req), dto.rating);
   }
 
   @Get('status/:orderId')
